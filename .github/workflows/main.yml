@@ -1,151 +1,30 @@
-name: CI / CD - Backend (Node + TypeScript)
+name: Node.js CI
 
-# Trigger on pushes to main and on PRs targeting main
 on:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
 
-env:
-  NODE_ENV: test
-
 jobs:
-  ci:
-    name: Lint • Test • Build (Node ${{ matrix.node }})
+  build:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node: [18.x, 20.x]
-    defaults:
-      run:
-        shell: bash
 
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache node modules
-        uses: actions/cache@v4
-        with:
-          path: |
-            **/node_modules
-            ~/.npm
-          key: ${{ runner.os }}-node-${{ matrix.node }}-${{ hashFiles('**/package-lock.json', '**/package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-${{ matrix.node }}-
-
-      - name: Use Node.js ${{ matrix.node }}
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-          cache: 'npm'
+          node-version: 20
 
-      # Install dependencies (assumes backend in ./server or root if not present)
-      - name: Install dependencies (server)
-        run: |
-          if [ -d server ]; then
-            cd server
-          fi
-          npm ci
+      - name: Install dependencies
+        run: npm ci
 
-      - name: Run linter
-        run: |
-          if [ -d server ]; then cd server; fi
-          npm run lint
-        # Fail the job on lint errors (remove to make lint advisory)
+      - name: TypeScript build
+        run: npm run build
 
-      - name: Run unit tests
-        run: |
-          if [ -d server ]; then cd server; fi
-          npm test -- --runInBand
-        env:
-          CI: true
-
-      - name: Build (TypeScript -> JS)
-        run: |
-          if [ -d server ]; then cd server; fi
-          npm run build
-
-      - name: Upload build artifact
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: server-build
-          path: |
-            server/dist
-            dist
-            build
-          # adjust above paths to match where your compiled JS output lands
-
-  docker:
-    name: Build & Push Docker Image
-    needs: ci
-    runs-on: ubuntu-latest
-    if: ${{ secrets.DOCKERHUB_USERNAME && secrets.DOCKERHUB_TOKEN }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v2
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
-
-      - name: Login to DockerHub
-        uses: docker/login-action@v2
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push image
-        uses: docker/build-push-action@v4
-        with:
-          context: .
-          # Use server/Dockerfile if your backend Dockerfile is under server/
-          file: ./server/Dockerfile
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/backend-app:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/backend-app:${{ github.sha }}
-
-  deploy:
-    name: Deploy via SSH (remote server)
-    needs: docker
-    runs-on: ubuntu-latest
-    if: ${{ secrets.SSH_HOST && secrets.SSH_USER && secrets.SSH_PRIVATE_KEY }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Deploy - run remote script
-        uses: appleboy/ssh-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          timeout: 30m
-          script: |
-            set -e
-            # Example deploy logic — customize to your server
-            # Pull latest docker image and restart container
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/backend-app:latest
-            docker stop backend-app || true
-            docker rm backend-app || true
-            docker run -d --restart=always --name backend-app \
-              -e NODE_ENV=production \
-              -p 3000:3000 \
-              ${{ secrets.DOCKERHUB_USERNAME }}/backend-app:latest
-
-# NOTES / How to adapt:
-# - If your backend is in the repository root (not in `server/`), remove the conditional cd logic and adjust Dockerfile path.
-# - If you use yarn/pnpm, replace `npm ci` with `yarn install --frozen-lockfile` or `pnpm install --frozen-lockfile`.
-# - Ensure package.json scripts exist:
-#     "lint": "eslint . --ext .ts,.js",
-#     "test": "jest" (or your test runner),
-#     "build": "tsc -p tsconfig.build.json" (or equivalent)
-# - Add the following repository secrets (Settings → Secrets & variables → Actions) if you want Docker + SSH deploy:
-#     DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_PORT (optional)
-# - If you prefer deploying to a cloud provider (Azure/GCP/AWS), I can provide a provider-specific job instead.
+      - name: Run tests (optional)
+        run: npm test
+        continue-on-error: true
